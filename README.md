@@ -1,20 +1,38 @@
 # IEEE Xplore Downloader Skill
 
-A Codex skill and Python downloader for downloading IEEE Xplore PDFs that the user is authorized to access through an institutional Chrome session.
+A Codex skill and Python downloader for saving IEEE Xplore PDFs that the user is authorized to access through an institutional Chrome session.
 
-It keeps authentication in Chrome and does not export cookies, credentials, or API keys. It supports bounded parallelism, resumable state, isolated staging directories, and independent PDF title validation.
+The workflow deliberately keeps credentials, cookies, and institutional authorization inside Chrome. It does not read, export, print, or persist browser credentials, cookies, or API keys. It supports bounded parallel downloads, resumable state, isolated staging folders, and independent PDF-title validation.
 
-## Install
+## Verified institutional-login workflow
 
-Copy or install this repository as a Codex skill, then install the Python requirements into the workspace's selected Python environment:
+This workflow has been tested against an active institutional IEEE Xplore session. It successfully completed batches of 10, 5, and 7 papers, including an independent random 7-paper stability run. Every completed file was independently checked for PDF structure, page count, and title text after downloading.
+
+Institutional authorization is handled as follows:
+
+1. The downloader opens a visible Chrome window using a dedicated local Chrome profile.
+2. It checks the page for IEEE's visible `Access provided by` entitlement banner.
+3. If that banner is already present, it reuses the active institutional session without prompting again.
+4. Only when access is absent and IEEE shows `Institutional Sign In` or public-only access does it pause and tell the user to complete institutional sign-in in that visible Chrome window.
+5. After the user finishes login and the banner appears, the program detects the change automatically and continues the same batch. No credentials are entered, copied, or stored by the program.
+
+An AWS WAF or otherwise empty transient page is reported as a connectivity/verification condition, not automatically treated as a request to log in again. The tool does not bypass WAF, paywalls, publisher protections, or institutional controls.
+
+## Requirements
+
+- Windows with Google Chrome installed.
+- Python 3.10+ (use the workspace's designated Python runtime when applicable).
+- A valid IEEE Xplore institutional authorization, if the selected PDFs are not open access.
+
+Install dependencies:
 
 ```powershell
 python -m pip install -r requirements.txt
 ```
 
-## Manifest
+## Prepare a paper manifest
 
-Create a JSON file like:
+Create `papers.json`. Use a document number (`arnumber`) taken from an official IEEE Xplore URL whenever possible; it avoids ambiguous title searches.
 
 ```json
 [
@@ -27,9 +45,11 @@ Create a JSON file like:
 ]
 ```
 
-Use IEEE document numbers from official IEEE Xplore pages whenever available.
+`expected_text` should be a distinctive title fragment. It is normalized before comparison so ordinary differences in punctuation, case, and common PDF ligatures do not invalidate the file.
 
-## Run
+## Run a batch
+
+Run the following from the repository root. The Chrome window remains visible so the user can perform institutional sign-in if requested.
 
 ```powershell
 python scripts/ieee_parallel_downloader.py `
@@ -43,6 +63,39 @@ python scripts/ieee_parallel_downloader.py `
   --stalled-timeout 90
 ```
 
-The browser window is visible. Complete `Institutional Sign In` only when the program explicitly reports that institutional access is missing. It automatically resumes once the page shows `Access provided by`.
+Use `--parallelism` between 1 and 3. Keeping it at 2 is the tested default; do not increase it beyond 3. If ordinary network connectivity requires a local proxy, pass it explicitly, for example:
 
-Only download content that your institution and the publisher authorize you to access. This tool does not bypass authentication, paywalls, or site protection.
+```powershell
+--proxy-server http://127.0.0.1:7897
+```
+
+This proxy option only supplies normal network routing to Chrome. It is not a mechanism for bypassing authorization or access restrictions.
+
+## What happens during download
+
+For each paper, the downloader:
+
+1. Opens the official IEEE Xplore document in the authenticated Chrome context.
+2. Retrieves the official PDF through Chrome's normal download flow.
+3. Uses a separate staging directory for each paper and retry attempt.
+4. Waits for the download to finish and rejects partial (`.crdownload`, `.part`, and similar) files.
+5. Validates the PDF header, structure, page count, and expected title text.
+6. Atomically archives verified PDFs into the requested output directory.
+
+`batch.state.json` records only job metadata, progress, retries, validation results, and hashes. It contains no credentials or cookies.
+
+## Resume and verify
+
+Re-run the same command after an interruption. Verified output files are skipped, and pending/failed files are resumed from the state file.
+
+The downloader validates files automatically. For an independent post-run check, use the same `expected_text` values with `validate_pdf`:
+
+```powershell
+python -c "from scripts.ieee_download_finalize import validate_pdf; print(validate_pdf('IEEE_Downloads\\batch_1\\paper-title.pdf', 'distinctive words from paper title'))"
+```
+
+If a PDF's text extractor inserts spacing inside a word because of the document font, inspect the downloaded PDF before retrying. A confirmed correct PDF may use a shorter, still-distinctive `expected_text` fragment for validation.
+
+## Responsible use
+
+Only download material that your institution and IEEE authorize you to access. This tool is intended to automate the normal browser download path after a user completes legitimate institutional authentication. It does not bypass authentication, paywalls, WAF, or publisher restrictions.
