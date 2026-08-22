@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ieee_chrome_profile*/
+IEEE_Downloads/
+*.state.json
+*.crdownload

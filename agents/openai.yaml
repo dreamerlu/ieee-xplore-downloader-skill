@@ -1,0 +1,3 @@
+interface:
+  display_name: "IEEE Xplore Downloader"
+  short_description: "Download authorized IEEE Xplore PDFs"
