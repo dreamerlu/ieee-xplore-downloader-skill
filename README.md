@@ -30,6 +30,18 @@ Install dependencies:
 python -m pip install -r requirements.txt
 ```
 
+## Campus networks and Clash Verge
+
+Some institutions grant IEEE Xplore access by recognising the campus-network IP address. In that case, no individual institutional sign-in is required: a fresh Chrome profile can open IEEE Xplore and the downloader will detect the visible `Access provided by` banner automatically.
+
+This project has been tested in that mode: with a new, otherwise empty Chrome profile on the campus network, IEEE Xplore automatically supplied institutional access and a subscription paper downloaded and passed independent PDF validation without any manual sign-in.
+
+If you use Clash Verge, make sure IEEE traffic goes **DIRECT** through the campus network rather than through a proxy exit. A proxy may use a non-campus egress IP, preventing IEEE from recognising the institution and causing IEEE to ask for `Institutional Sign In`.
+
+For a Clash Verge direct-routing setup, see [kshsong/Clash_academic_rules](https://github.com/kshsong/Clash_academic_rules). That project provides a Clash Verge global-extension script that adds `DIRECT` rules for academic sites, including IEEE. After applying its rules (or equivalent rules for your configuration), reload the Clash profile and run this downloader with a new or clean Chrome profile to verify that IEEE shows `Access provided by`.
+
+Direct routing only preserves normal campus-IP authorisation. It does not grant access where the campus network has no entitlement, and it does not bypass authentication, paywalls, WAF, or publisher restrictions.
+
 ## Prepare a paper manifest
 
 Create `papers.json`. Use a document number (`arnumber`) taken from an official IEEE Xplore URL whenever possible; it avoids ambiguous title searches.
