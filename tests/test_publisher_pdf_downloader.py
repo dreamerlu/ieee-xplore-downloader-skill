@@ -58,6 +58,40 @@ class PublisherManifestTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "duplicate"):
                 multi.load_manifest(manifest)
 
+    def test_elsevier_jobs_are_grouped_before_other_publishers(self) -> None:
+        jobs = [
+            multi.PublisherJob.from_mapping({"publisher": "ieee", "title": "IEEE"}),
+            multi.PublisherJob.from_mapping({"publisher": "elsevier", "title": "Elsevier One"}),
+            multi.PublisherJob.from_mapping({"publisher": "acm", "title": "ACM"}),
+            multi.PublisherJob.from_mapping({"publisher": "elsevier", "title": "Elsevier Two"}),
+        ]
+        ordered = multi.prioritize_elsevier_jobs(jobs)
+        self.assertEqual(
+            [job.title for job in ordered],
+            ["Elsevier One", "Elsevier Two", "IEEE", "ACM"],
+        )
+
+    def test_title_resolution_leaves_elsevier_immediately_before_download_phase(self) -> None:
+        jobs = [
+            multi.PublisherJob.from_mapping({"publisher": "elsevier", "title": "Elsevier One"}),
+            multi.PublisherJob.from_mapping({"publisher": "ieee", "title": "IEEE"}),
+            multi.PublisherJob.from_mapping({"publisher": "acm", "title": "ACM"}),
+            multi.PublisherJob.from_mapping({"publisher": "elsevier", "title": "Elsevier Two"}),
+        ]
+        ordered = multi.resolution_order_for_session_efficiency(jobs)
+        self.assertEqual(
+            [job.title for job in ordered],
+            ["IEEE", "ACM", "Elsevier One", "Elsevier Two"],
+        )
+
+    def test_elsevier_retry_stays_inside_group(self) -> None:
+        first = multi.PublisherJob.from_mapping({"publisher": "elsevier", "title": "First"})
+        retry = multi.PublisherJob.from_mapping({"publisher": "elsevier", "title": "Retry"})
+        ieee = multi.PublisherJob.from_mapping({"publisher": "ieee", "title": "IEEE"})
+        queued = [(first, 0), (ieee, 0)]
+        multi.enqueue_retry(queued, retry, 1)
+        self.assertEqual([job.title for job, _ in queued], ["First", "Retry", "IEEE"])
+
 
 class PublisherUrlTests(unittest.TestCase):
     def test_only_official_article_urls_are_allowed(self) -> None:

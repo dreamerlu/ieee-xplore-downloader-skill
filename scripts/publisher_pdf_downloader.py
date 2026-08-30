@@ -162,6 +162,35 @@ def load_manifest(path: Path) -> list[PublisherJob]:
     return jobs
 
 
+def prioritize_elsevier_jobs(jobs: list[PublisherJob]) -> list[PublisherJob]:
+    """Keep ScienceDirect work in one contiguous phase to reuse human verification."""
+    elsevier = [job for job in jobs if job.publisher == "elsevier"]
+    if not elsevier or len(elsevier) == len(jobs):
+        return list(jobs)
+    return elsevier + [job for job in jobs if job.publisher != "elsevier"]
+
+
+def resolution_order_for_session_efficiency(jobs: list[PublisherJob]) -> list[PublisherJob]:
+    """Leave title-only ScienceDirect resolution last, immediately before its download phase."""
+    elsevier = [job for job in jobs if job.publisher == "elsevier"]
+    if not elsevier or len(elsevier) == len(jobs):
+        return list(jobs)
+    return [job for job in jobs if job.publisher != "elsevier"] + elsevier
+
+
+def enqueue_retry(
+    queued: list[tuple[PublisherJob, int]], job: PublisherJob, attempt: int
+) -> None:
+    if job.publisher == "elsevier":
+        first_other = next(
+            (index for index, (candidate, _) in enumerate(queued) if candidate.publisher != "elsevier"),
+            len(queued),
+        )
+        queued.insert(first_other, (job, attempt))
+    else:
+        queued.append((job, attempt))
+
+
 def _host(url: str) -> str:
     return (urlparse(url).hostname or "").lower().rstrip(".")
 
@@ -693,11 +722,14 @@ def run_batch(
     chromedriver: Path | None = None,
     proxy_server: str | None = None,
     browser_download_fallback: Path | None = None,
+    elsevier_inter_item_sleep: float = 6,
 ) -> dict[str, Any]:
     if not 1 <= parallelism <= 3:
         raise ValueError("parallelism must be between 1 and 3")
+    if not 0 <= elsevier_inter_item_sleep <= 30:
+        raise ValueError("elsevier_inter_item_sleep must be between 0 and 30 seconds")
     store = StateStore(state_path, jobs)
-    pending = store.pending_jobs(output_dir)
+    pending = prioritize_elsevier_jobs(store.pending_jobs(output_dir))
     if not pending:
         return {"status": "already_complete", "state": str(state_path), "jobs": 0}
     staging_dir.mkdir(parents=True, exist_ok=True)
@@ -705,8 +737,8 @@ def run_batch(
     failures: dict[str, str] = {}
     login_modes: dict[str, str] = {}
     try:
-        resolved: list[PublisherJob] = []
-        for job in pending:
+        resolved_by_filename: dict[str, PublisherJob] = {}
+        for job in resolution_order_for_session_efficiency(pending):
             try:
                 store.update(job.filename, "resolving", error=None)
                 job = resolve_article_url(driver, job, min(timeout, 45))
@@ -718,16 +750,22 @@ def run_batch(
                     pii=job.pii,
                     url=job.url,
                 )
-                resolved.append(job)
+                resolved_by_filename[job.filename] = job
             except Exception as exc:
                 failures[job.filename] = str(exc)
                 store.update(job.filename, "failed", error=error_detail(exc))
 
+        resolved = [resolved_by_filename[job.filename] for job in pending if job.filename in resolved_by_filename]
         queued: list[tuple[PublisherJob, int]] = [(job, 0) for job in resolved]
         active: list[ActiveDownload] = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=parallelism) as pool:
             while queued or active:
                 while queued and len(active) < parallelism:
+                    next_job = queued[0][0]
+                    if next_job.publisher == "elsevier" and active:
+                        break
+                    if any(item.job.publisher == "elsevier" for item in active):
+                        break
                     job, attempt = queued.pop(0)
                     started_ns = time.time_ns()
                     cancel = threading.Event()
@@ -753,7 +791,7 @@ def run_batch(
                         cancel.set()
                         if attempt < retries:
                             store.update(job.filename, "retrying", error=error_detail(exc))
-                            queued.append((job, attempt + 1))
+                            enqueue_retry(queued, job, attempt + 1)
                         else:
                             failures[job.filename] = str(exc)
                             store.update(job.filename, "failed", error=error_detail(exc))
@@ -770,13 +808,20 @@ def run_batch(
                 except Exception as exc:
                     if item.attempt < retries:
                         store.update(item.job.filename, "retrying", error=error_detail(exc))
-                        queued.append((item.job, item.attempt + 1))
+                        enqueue_retry(queued, item.job, item.attempt + 1)
                     else:
                         failures[item.job.filename] = str(exc)
                         store.update(item.job.filename, "failed", error=error_detail(exc))
                 finally:
                     for handle in item.tab_handles:
                         close_download_tab(driver, handle)
+                if (
+                    item.job.publisher == "elsevier"
+                    and queued
+                    and queued[0][0].publisher == "elsevier"
+                    and elsevier_inter_item_sleep
+                ):
+                    time.sleep(elsevier_inter_item_sleep)
     finally:
         driver.quit()
     return {
@@ -791,7 +836,7 @@ def run_batch(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Download authorized IEEE, Elsevier, and ACM PDFs through visible Chrome"
+        description="Download authorized IEEE, ACM, and Elsevier PDFs through visible Chrome"
     )
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, default=Path("Publisher_Downloads"))
@@ -810,6 +855,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--timeout", type=float, default=900)
     parser.add_argument("--retries", type=int, default=1)
     parser.add_argument("--stalled-timeout", type=float, default=90)
+    parser.add_argument(
+        "--elsevier-inter-item-sleep",
+        type=float,
+        default=6,
+        help="Seconds between serial ScienceDirect items in a grouped Elsevier phase.",
+    )
     return parser
 
 
@@ -832,6 +883,7 @@ def main(argv: list[str] | None = None) -> int:
         args.chromedriver.resolve() if args.chromedriver else None,
         args.proxy_server,
         args.browser_download_fallback.resolve() if args.browser_download_fallback else None,
+        args.elsevier_inter_item_sleep,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["status"] in {"completed", "already_complete"} else 2

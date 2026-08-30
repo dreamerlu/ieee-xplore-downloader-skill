@@ -1,6 +1,6 @@
-# Authorized Publisher PDF Downloader Skill
+# IEEE, ACM & Elsevier Paper Downloader Skill
 
-A Codex skill and Python downloader for saving IEEE Xplore, Elsevier ScienceDirect, and ACM Digital Library PDFs that the user is authorized to access through an institutional, campus-network, or open-access browser session.
+A Codex skill and Python downloader for saving IEEE Xplore, ACM Digital Library, and Elsevier ScienceDirect PDFs that the user is authorized to access through an institutional, campus-network, or open-access browser session.
 
 The workflow deliberately keeps credentials, cookies, and institutional authorization inside the browser. It does not read, export, print, or persist browser credentials, cookies, or API keys. It supports bounded parallel downloads, resumable state, isolated staging folders, official-domain allowlisting, and independent PDF-title validation.
 
@@ -30,7 +30,7 @@ An AWS WAF or otherwise empty transient page is reported as a connectivity/verif
 
 - **IEEE:** institution-login and campus-IP authorization have been tested end to end, including completed batches of 10, 5, and 7 papers and a separate random 7-paper stability run.
 - **ACM:** the browser-assisted path has been tested end to end on an official open-access ACM paper. The downloaded 304,472-byte PDF contained 14 pages, parsed as PDF 1.6, matched the requested title, and passed the independent validator.
-- **Elsevier:** official ScienceDirect URL/DOI/PII routing, title search, access-state handling, PDF-control selection, URL allowlisting, and validation are covered by automated tests. During the current live smoke test, ScienceDirect presented a visible `Are you a robot?` CAPTCHA. The skill correctly classified it as human verification rather than institutional logout and stopped for user action; it does not solve or bypass CAPTCHA automatically.
+- **Elsevier:** the ScienceDirect live-browser path has been tested end to end. A 5-paper batch completed after one targeted retry, and a later 10-paper continuous batch completed 10/10 on the first pass after one visible human verification. The 10 files totalled 141 pages and all passed independent structure, encryption-state, and title-text validation. The skill classifies CAPTCHA as human verification rather than institutional logout and never solves or bypasses it automatically.
 
 ## Requirements
 
@@ -88,6 +88,18 @@ Create `papers.json`. Exact official identifiers are preferred because they avoi
 ```
 
 `expected_text` should be a distinctive title fragment. It is normalized before comparison so ordinary differences in punctuation, case, and common PDF ligatures do not invalidate the file.
+
+## Mixed IEEE, ACM, and Elsevier scheduling
+
+For a manifest containing all three publishers, the downloader changes only the processing order, not the user's numbering or final report order:
+
+1. Title-only IEEE and ACM records are resolved first; title-only ScienceDirect records are resolved last so the browser remains on ScienceDirect when downloading begins.
+2. All pending Elsevier papers are moved into one contiguous download phase, normally at the start of the run.
+3. ScienceDirect items run serially in the same visible browser profile, with a short delay between papers.
+4. If ScienceDirect presents a CAPTCHA or Cloudflare check, the user completes it once in that window. The window stays open while the entire Elsevier block and any single allowed retries finish.
+5. IEEE and ACM items run after the Elsevier phase and may use the configured bounded parallelism.
+
+Do not interleave IEEE or ACM page navigation between Elsevier papers. Keeping the ScienceDirect work together reduces the chance of a second human-verification prompt caused by switching sites, profiles, or browser sessions.
 
 ## Run an automatic mixed batch
 
