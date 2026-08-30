@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 import tempfile
 import threading
@@ -9,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import publisher_pdf_downloader as multi
+import prepare_publisher_batches as prepare
 
 
 class PublisherManifestTests(unittest.TestCase):
@@ -91,6 +93,39 @@ class PublisherManifestTests(unittest.TestCase):
         queued = [(first, 0), (ieee, 0)]
         multi.enqueue_retry(queued, retry, 1)
         self.assertEqual([job.title for job, _ in queued], ["First", "Retry", "IEEE"])
+
+    def test_mixed_manifest_is_split_into_mandatory_routes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = root / "papers.json"
+            manifest.write_text(
+                json.dumps(
+                    [
+                        {"publisher": "ieee", "title": "IEEE", "arnumber": "123"},
+                        {
+                            "publisher": "elsevier",
+                            "title": "Elsevier",
+                            "doi": "10.1016/j.test.2026.1",
+                        },
+                        {"publisher": "acm", "title": "ACM", "doi": "10.1145/123.456"},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            plan = prepare.prepare_batches(manifest, root / "routes")
+            with (root / "routes" / "elsevier.csv").open(encoding="utf-8-sig") as stream:
+                elsevier_rows = list(csv.DictReader(stream))
+            elsevier_manifest = json.loads(
+                (root / "routes" / "elsevier.json").read_text(encoding="utf-8")
+            )
+        self.assertEqual(plan["processing_order"], ["elsevier", "ieee", "acm"])
+        self.assertEqual(elsevier_rows[0]["number"], "2")
+        self.assertEqual(elsevier_manifest[0]["original_number"], 2)
+        self.assertEqual(elsevier_manifest[0]["filename"], "Elsevier.pdf")
+        self.assertEqual(
+            plan["publishers"]["elsevier"]["route"],
+            "sciencedirect_live_session_fetcher_edge_devtools_serial",
+        )
 
 
 class PublisherUrlTests(unittest.TestCase):
@@ -274,6 +309,15 @@ class StateTests(unittest.TestCase):
             root = Path(temp)
             with self.assertRaisesRegex(ValueError, "parallelism"):
                 multi.run_batch([job], root, root / "state.json", root / "stage", root / "profile", parallelism=4)
+
+    def test_generic_selenium_batch_refuses_elsevier_before_browser_launch(self) -> None:
+        job = multi.PublisherJob.from_mapping(
+            {"publisher": "elsevier", "title": "Paper", "doi": "10.1016/j.test.2026.1"}
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with self.assertRaisesRegex(ValueError, "ScienceDirect Live Session Fetcher"):
+                multi.run_batch([job], root, root / "state.json", root / "stage", root / "profile")
 
 
 if __name__ == "__main__":

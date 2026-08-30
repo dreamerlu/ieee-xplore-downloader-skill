@@ -7,7 +7,7 @@ The workflow deliberately keeps credentials, cookies, and institutional authoriz
 | Publisher | Identifiers | Preferred path |
 | --- | --- | --- |
 | IEEE Xplore | title, `arnumber`, official URL | Stable Selenium batch downloader |
-| Elsevier ScienceDirect | title, `10.1016/...` DOI, PII, official URL | Mixed downloader; Codex Browser fallback for CAPTCHA/download controls |
+| Elsevier ScienceDirect | title, `10.1016/...` DOI, PII, official URL | Dedicated Edge DevTools live-session fetcher; serial, same-session batch |
 | ACM Digital Library | title, `10.1145/...` DOI, official URL | Codex Browser `PDF/eReader` → `Download PDF`, then verified finalizer |
 
 Only official HTTPS article/PDF locations are accepted. The project never falls back to unofficial mirrors or attempts to evade paywalls, CAPTCHA, WAF, or publisher restrictions.
@@ -34,10 +34,11 @@ An AWS WAF or otherwise empty transient page is reported as a connectivity/verif
 
 ## Requirements
 
-- Windows with Google Chrome installed.
+- Windows with Microsoft Edge for the Elsevier DevTools route and Google Chrome for the IEEE/ACM routes.
 - Python 3.10+ (use the workspace's designated Python runtime when applicable).
 - Valid publisher/institutional authorization for any selected PDFs that are not open access.
-- For the most reliable Elsevier/ACM path inside Codex, the bundled Browser capability should be available.
+- The `sciencedirect-live-session-fetcher` skill installed beside this skill for the verified Elsevier Edge DevTools route.
+- For ACM browser-assisted downloads inside Codex, the bundled Browser capability should be available.
 
 Install dependencies:
 
@@ -89,25 +90,76 @@ Create `papers.json`. Exact official identifiers are preferred because they avoi
 
 `expected_text` should be a distinctive title fragment. It is normalized before comparison so ordinary differences in punctuation, case, and common PDF ligatures do not invalidate the file.
 
-## Mixed IEEE, ACM, and Elsevier scheduling
+## Required mixed-publisher routing
 
-For a manifest containing all three publishers, the downloader changes only the processing order, not the user's numbering or final report order:
+Do not pass a three-publisher manifest directly to one Selenium browser. Split it before launching any browser:
 
-1. Title-only IEEE and ACM records are resolved first; title-only ScienceDirect records are resolved last so the browser remains on ScienceDirect when downloading begins.
-2. All pending Elsevier papers are moved into one contiguous download phase, normally at the start of the run.
-3. ScienceDirect items run serially in the same visible browser profile, with a short delay between papers.
-4. If ScienceDirect presents a CAPTCHA or Cloudflare check, the user completes it once in that window. The window stays open while the entire Elsevier block and any single allowed retries finish.
-5. IEEE and ACM items run after the Elsevier phase and may use the configured bounded parallelism.
+```powershell
+python scripts/prepare_publisher_batches.py `
+  --manifest papers.json `
+  --out-dir Publisher_Downloads\batch_1\routes
+```
+
+This produces `elsevier.csv`, an `elsevier.json` finalization manifest, `ieee.json`, `acm.json`, and `routing_plan.json` as applicable. It preserves the user's numbering and final filenames while enforcing this order:
+
+1. Elsevier: dedicated Edge DevTools live session, serially in one contiguous block.
+2. IEEE: the tested IEEE parallel downloader.
+3. ACM: the official article → `PDF/eReader` → `Download PDF` route.
 
 Do not interleave IEEE or ACM page navigation between Elsevier papers. Keeping the ScienceDirect work together reduces the chance of a second human-verification prompt caused by switching sites, profiles, or browser sessions.
 
-## Run an automatic mixed batch
+The generic `publisher_pdf_downloader.py` entry point now refuses manifests containing Elsevier rows. This is intentional: it prevents the previous unstable behavior where a dead Selenium window caused every paper to be retried and recorded as a separate failure.
 
-Run the following from the repository root. The Chrome window remains visible so the user can perform institutional sign-in if requested.
+## Verified Elsevier live-session workflow
+
+The stable ScienceDirect route is not manual address-bar control and not generic Selenium. It is `ScienceDirect Live Session Fetcher`:
+
+1. Start one dedicated Edge window with remote debugging and open the first requested article.
+2. Let the user complete a visible human-verification check only when ScienceDirect actually shows one; keep that exact window open.
+3. Through DevTools, read the target page's PII and short-lived signed PDF route exposed by the authorized session. Cookies and credentials are not exported.
+4. Download a one-row probe. If it reports `viewer_extract_failed`, retry that row once in the same session.
+5. After the probe succeeds, download the remaining Elsevier rows serially with a 5–8 second interval in the same Edge session.
+6. Independently validate the saved PDF structure, page count, and requested title.
+
+This exact approach completed a 5/5 batch and a later 10/10 batch after one visible human verification. Always pass the first target URL to the probe; omitting `--url` may open the fetcher's unrelated sample article and invalidate the probe.
+
+Full commands, session-recovery rules, and failure semantics are in [the strict Windows workflow](references/strict-windows-workflow.md). On the tested installation, the live-session scripts are under:
+
+```text
+%USERPROFILE%\.codex\skills\sciencedirect-live-session-fetcher\scripts
+```
+
+Run the prepared Elsevier CSV with the same live Edge session:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.codex\skills\sciencedirect-live-session-fetcher\scripts\run_devtools_sciencedirect_fetch.ps1" `
+  -InputCsv "Publisher_Downloads\batch_1\routes\elsevier.csv" `
+  -OutDir "Publisher_Downloads\batch_1\elsevier" `
+  -DownloadWaitSeconds 45 `
+  -InterItemSleepSeconds 6
+```
+
+Then independently title-match the dedicated fetcher output and copy it to the requested final filenames:
+
+```powershell
+python scripts/publisher_browser_finalize.py `
+  --manifest "Publisher_Downloads\batch_1\routes\elsevier.json" `
+  --downloads-dir "Publisher_Downloads\batch_1\elsevier\pdfs" `
+  --output-dir "Publisher_Downloads\batch_1\final" `
+  --result "Publisher_Downloads\batch_1\elsevier.finalize.json"
+```
+
+Never print a complete signed `source_url` in user-visible logs or reports. These URLs are short lived and may contain temporary authorization parameters; keep any fetcher result CSV private and redact that field before sharing it.
+
+## Run IEEE and ACM after Elsevier
+
+For IEEE-only production batches, use `scripts/ieee_parallel_downloader.py`; it remains the preferred, extensively tested entry point. It may use bounded parallelism after reusing campus or institutional authorization.
+
+The compatibility downloader can process the prepared IEEE or ACM input, but never Elsevier:
 
 ```powershell
 python scripts/publisher_pdf_downloader.py `
-  --manifest papers.json `
+  --manifest Publisher_Downloads\batch_1\routes\acm.json `
   --output-dir Publisher_Downloads\batch_1 `
   --state Publisher_Downloads\batch_1\batch.state.json `
   --chrome-profile .publisher_chrome_profile `
@@ -125,15 +177,13 @@ Use `--parallelism` between 1 and 3. Keeping it at 2 is the tested default; do n
 
 This proxy option only supplies normal network routing to Chrome. It is not a mechanism for bypassing authorization or access restrictions.
 
-For IEEE-only production batches, `scripts/ieee_parallel_downloader.py` remains the preferred, extensively tested entry point and accepts the original IEEE manifest without a `publisher` field.
+## Browser-assisted ACM fallback
 
-## Browser-assisted Elsevier/ACM fallback
-
-Some publisher pages refuse scripted PDF transfer even though the visible browser is authorized. In Codex, use the Browser capability on the official article page:
+If ACM refuses scripted PDF transfer even though the visible browser is authorized, use the Browser capability on the official article page:
 
 1. Verify the exact title, publisher domain, and visible access state.
 2. Reuse an existing authorized session. Ask for institutional login only when the page explicitly reports missing access.
-3. On ScienceDirect, use the official `View PDF`/`Download PDF` control. On ACM, open `PDF/eReader`, then use its `Download PDF` link.
+3. Open ACM `PDF/eReader`, then use its `Download PDF` link.
 4. If a CAPTCHA appears, ask the user to complete it in the visible browser. Do not solve or bypass it automatically.
 5. Before downloading, record `$batchStarted = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()`. After the browser downloads finish, collect only new PDFs whose extracted title matches the manifest:
 

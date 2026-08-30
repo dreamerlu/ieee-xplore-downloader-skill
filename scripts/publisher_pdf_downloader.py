@@ -726,6 +726,11 @@ def run_batch(
 ) -> dict[str, Any]:
     if not 1 <= parallelism <= 3:
         raise ValueError("parallelism must be between 1 and 3")
+    if any(job.publisher == "elsevier" for job in jobs):
+        raise ValueError(
+            "Elsevier jobs require the ScienceDirect Live Session Fetcher Edge DevTools route. "
+            "Run prepare_publisher_batches.py and process elsevier.csv serially before IEEE/ACM."
+        )
     if not 0 <= elsevier_inter_item_sleep <= 30:
         raise ValueError("elsevier_inter_item_sleep must be between 0 and 30 seconds")
     store = StateStore(state_path, jobs)
@@ -836,7 +841,7 @@ def run_batch(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Download authorized IEEE, ACM, and Elsevier PDFs through visible Chrome"
+        description="Download authorized IEEE and ACM PDFs through visible Chrome"
     )
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, default=Path("Publisher_Downloads"))

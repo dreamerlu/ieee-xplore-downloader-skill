@@ -7,11 +7,14 @@ description: Download authorized IEEE Xplore, ACM Digital Library, and Elsevier 
 
 All publisher access stays inside the user's visible browser session; never inspect, export, print, or persist cookies, credentials, or tokens.
 
+On Windows, read [references/strict-windows-workflow.md](references/strict-windows-workflow.md) completely before preparing a publisher batch or launching a browser. Its route selection is required, not an optional fallback.
+
 ## Route by publisher
 
 - For IEEE, prefer `scripts/ieee_parallel_downloader.py`. It supports document-number/title resolution, bounded parallelism, resumable state, and institutional-access detection.
-- For mixed IEEE/ACM/Elsevier manifests, use `scripts/publisher_pdf_downloader.py`. Jobs accept `publisher`, `title`, `filename`, `expected_text`, and an optional official identifier: IEEE `arnumber`, ACM `doi`, Elsevier `doi` or `pii`, or an allowlisted official article `url`.
-- If Elsevier or ACM refuses Selenium transfer, use the Browser skill on the official article page. Follow the visible `View PDF`, `PDF/eReader`, or `Download PDF` control and use the browser's media download capability on that official link. Then run `scripts/publisher_browser_finalize.py` to content-match, copy, and independently verify the new browser downloads.
+- For Elsevier, always use `ScienceDirect Live Session Fetcher`: a dedicated Edge DevTools session that reads the target PII and short-lived signed PDF from the authorized page, runs a one-row probe, downloads the remaining Elsevier rows serially in the same session, and validates every title. This is the primary route, not a fallback after Selenium or manual Edge control fails.
+- For mixed IEEE/ACM/Elsevier manifests, first run `scripts/prepare_publisher_batches.py`. It creates publisher-specific inputs and an explicit routing plan. Never send Elsevier rows to `scripts/publisher_pdf_downloader.py`; that generic Selenium route is limited to IEEE/ACM compatibility work.
+- For ACM, follow the official article page through `PDF/eReader` and `Download PDF`. If Chrome saves natively, run `scripts/publisher_browser_finalize.py` to content-match, copy, and independently verify the new browser downloads.
 
 ## Mixed-publisher scheduling
 
@@ -20,6 +23,8 @@ All publisher access stays inside the user's visible browser session; never insp
 - Resolve title-only IEEE and ACM entries before entering the Elsevier phase. Resolve title-only ScienceDirect entries last so the browser remains on ScienceDirect when the contiguous Elsevier download phase begins.
 - Run Elsevier serially with `5` to `8` seconds between items. Ask for a visible human verification only when ScienceDirect actually presents one, then keep the same browser window and PDF session open until all Elsevier items and their single allowed retries finish.
 - Retry only failed Elsevier rows before leaving the Elsevier phase. After it completes, IEEE and ACM work may use bounded parallelism. This grouping minimizes repeated ScienceDirect CAPTCHA or Cloudflare verification without weakening access checks.
+- Do not use desktop/computer control to operate the Edge address bar or discover Elsevier PDF URLs. Do not omit the target `--url` when probing the DevTools session; the probe script otherwise opens an unrelated sample article.
+- Treat `NoSuchWindowException` or a dead DevTools port as one browser-session failure. Stop immediately and preserve pending rows instead of retrying every paper against the dead session.
 
 ## Authorization state
 
