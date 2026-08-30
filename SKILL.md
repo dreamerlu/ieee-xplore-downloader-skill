@@ -1,27 +1,31 @@
 ---
 name: ieee-xplore-downloader
-description: Download IEEE Xplore papers to local PDF files using the user's authorized institutional Chrome session. Use for requested IEEE Xplore searches, batches, resumable downloads, and verification; do not use to bypass access controls.
+description: Download authorized IEEE Xplore, Elsevier ScienceDirect, and ACM Digital Library papers to verified local PDFs. Use for title/DOI/URL searches, batches, resumable downloads, and browser-assisted publisher downloads; never bypass access controls.
 ---
 
-# IEEE Xplore downloader
+# Authorized publisher PDF downloader
 
-Run `scripts/ieee_parallel_downloader.py` from this skill's directory. Downloads occur only through Chrome's authenticated IEEE Xplore session; never read, export, print, or alter browser credentials or cookies.
+All publisher access stays inside the user's visible browser session; never inspect, export, print, or persist cookies, credentials, or tokens.
 
-## Before downloading
+## Route by publisher
 
-- Use the workspace's designated Python runtime. Install `requirements.txt` when `selenium` or `pypdf` is missing.
-- Create a JSON manifest containing `title`, `arnumber`, `filename`, and a short robust `expected_text` fragment. Prefer an IEEE document number from an official IEEE Xplore URL or DOI redirect.
-- Give every batch an isolated output directory and state file. Preserve existing output and state so interrupted batches can resume.
-- Start a visible Chrome flow with a dedicated local profile, `--parallelism 1` to `3`, a bounded timeout, and at most one retry. Use a local proxy only when it is needed for normal network connectivity; it is not an access-control workaround.
+- For IEEE, prefer `scripts/ieee_parallel_downloader.py`. It supports document-number/title resolution, bounded parallelism, resumable state, and institutional-access detection.
+- For mixed IEEE/Elsevier/ACM manifests, use `scripts/publisher_pdf_downloader.py`. Jobs accept `publisher`, `title`, `filename`, `expected_text`, and an optional official identifier: IEEE `arnumber`, Elsevier `doi` or `pii`, ACM `doi`, or an allowlisted official article `url`.
+- If Elsevier or ACM refuses Selenium transfer, use the Browser skill on the official article page. Follow the visible `View PDF`, `PDF/eReader`, or `Download PDF` control and use the browser's media download capability on that official link. Then run `scripts/publisher_browser_finalize.py` to content-match, copy, and independently verify the new browser downloads.
 
-## Authorization and transient pages
+## Authorization state
 
-- The program checks for the IEEE `Access provided by` banner before dispatching. If it displays `Institutional Sign In` or public-only access, clearly ask the user to complete institutional login in the visible Chrome window, then let the program continue automatically.
-- Do not ask the user to log in merely because an AWS WAF page or empty transient page appears. Report a transient network/verification condition and wait or retry within configured bounds. Do not bypass WAF or access restrictions.
+- Reuse existing campus-IP, institutional, or open-access entitlement when an official PDF control is available. Do not prompt merely because a generic account `Sign in` link exists.
+- Prompt for institutional login only when the publisher explicitly reports missing full-text access. Continue automatically after access appears.
+- Treat CAPTCHA, `Are you a robot?`, Cloudflare, WAF, and empty verification pages as human/network verification, not institutional logout. Ask the user to complete a visible CAPTCHA; never bypass it.
+- Stop on paywalls, purchase requirements, or unavailable subscriptions. Never substitute an unofficial mirror.
+
+## Batch safeguards
+
+- Use the workspace's designated Python runtime, a dedicated Chrome profile, isolated output/staging folders, `--parallelism 1` to `3`, bounded timeout, and at most one retry.
+- Accept only official HTTPS publisher URLs on IEEE Xplore, ScienceDirect/Elsevier DOI resolution, and ACM Digital Library.
+- Preserve state files for resume. If Chrome saves a native publisher download to the system Downloads folder, collect only new files whose extracted title matches the current job; preserve the browser's source copy.
 
 ## Completion criteria
 
-- Monitor `batch.state.json`; treat `verified` only as a preliminary result.
-- Independently run `ieee_download_finalize.validate_pdf` for every output using its manifest `expected_text`. Require a nonempty PDF, positive page count, parsable structure, and title-text match.
-- If extraction inserts typography-dependent spacing into a word, inspect the downloaded PDF before retrying. Narrow the expected title fragment only when the PDF is confirmed to be the requested document; do not redownload a confirmed file solely because of an extraction artifact.
-- Report the output folder, verified count, failures/retries, and any state that requires user action.
+Independently validate every final file with `ieee_download_finalize.validate_pdf`. Require a nonempty parsable PDF, positive page count, PDF structure, and normalized title-fragment match. Report publisher, output folder, verified count, failures/retries, and any user action still required.

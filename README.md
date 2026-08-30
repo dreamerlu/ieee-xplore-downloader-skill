@@ -1,8 +1,16 @@
-# IEEE Xplore Downloader Skill
+# Authorized Publisher PDF Downloader Skill
 
-A Codex skill and Python downloader for saving IEEE Xplore PDFs that the user is authorized to access through an institutional Chrome session.
+A Codex skill and Python downloader for saving IEEE Xplore, Elsevier ScienceDirect, and ACM Digital Library PDFs that the user is authorized to access through an institutional, campus-network, or open-access browser session.
 
-The workflow deliberately keeps credentials, cookies, and institutional authorization inside Chrome. It does not read, export, print, or persist browser credentials, cookies, or API keys. It supports bounded parallel downloads, resumable state, isolated staging folders, and independent PDF-title validation.
+The workflow deliberately keeps credentials, cookies, and institutional authorization inside the browser. It does not read, export, print, or persist browser credentials, cookies, or API keys. It supports bounded parallel downloads, resumable state, isolated staging folders, official-domain allowlisting, and independent PDF-title validation.
+
+| Publisher | Identifiers | Preferred path |
+| --- | --- | --- |
+| IEEE Xplore | title, `arnumber`, official URL | Stable Selenium batch downloader |
+| Elsevier ScienceDirect | title, `10.1016/...` DOI, PII, official URL | Mixed downloader; Codex Browser fallback for CAPTCHA/download controls |
+| ACM Digital Library | title, `10.1145/...` DOI, official URL | Codex Browser `PDF/eReader` → `Download PDF`, then verified finalizer |
+
+Only official HTTPS article/PDF locations are accepted. The project never falls back to unofficial mirrors or attempts to evade paywalls, CAPTCHA, WAF, or publisher restrictions.
 
 ## Verified institutional-login workflow
 
@@ -18,11 +26,18 @@ Institutional authorization is handled as follows:
 
 An AWS WAF or otherwise empty transient page is reported as a connectivity/verification condition, not automatically treated as a request to log in again. The tool does not bypass WAF, paywalls, publisher protections, or institutional controls.
 
+## Publisher test status
+
+- **IEEE:** institution-login and campus-IP authorization have been tested end to end, including completed batches of 10, 5, and 7 papers and a separate random 7-paper stability run.
+- **ACM:** the browser-assisted path has been tested end to end on an official open-access ACM paper. The downloaded 304,472-byte PDF contained 14 pages, parsed as PDF 1.6, matched the requested title, and passed the independent validator.
+- **Elsevier:** official ScienceDirect URL/DOI/PII routing, title search, access-state handling, PDF-control selection, URL allowlisting, and validation are covered by automated tests. During the current live smoke test, ScienceDirect presented a visible `Are you a robot?` CAPTCHA. The skill correctly classified it as human verification rather than institutional logout and stopped for user action; it does not solve or bypass CAPTCHA automatically.
+
 ## Requirements
 
 - Windows with Google Chrome installed.
 - Python 3.10+ (use the workspace's designated Python runtime when applicable).
-- A valid IEEE Xplore institutional authorization, if the selected PDFs are not open access.
+- Valid publisher/institutional authorization for any selected PDFs that are not open access.
+- For the most reliable Elsevier/ACM path inside Codex, the bundled Browser capability should be available.
 
 Install dependencies:
 
@@ -42,33 +57,48 @@ For a Clash Verge direct-routing setup, see [kshsong/Clash_academic_rules](https
 
 Direct routing only preserves normal campus-IP authorisation. It does not grant access where the campus network has no entitlement, and it does not bypass authentication, paywalls, WAF, or publisher restrictions.
 
-## Prepare a paper manifest
+## Prepare a mixed-publisher manifest
 
-Create `papers.json`. Use a document number (`arnumber`) taken from an official IEEE Xplore URL whenever possible; it avoids ambiguous title searches.
+Create `papers.json`. Exact official identifiers are preferred because they avoid ambiguous title searches. A title-only job is also supported.
 
 ```json
 [
   {
+    "publisher": "ieee",
     "title": "Paper title",
     "arnumber": "12345678",
-    "filename": "paper-title.pdf",
-    "expected_text": "distinctive words from paper title"
+    "filename": "ieee-paper.pdf",
+    "expected_text": "distinctive title words"
+  },
+  {
+    "publisher": "elsevier",
+    "title": "Elsevier paper title",
+    "doi": "10.1016/j.cose.2024.103928",
+    "filename": "elsevier-paper.pdf",
+    "expected_text": "distinctive title words"
+  },
+  {
+    "publisher": "acm",
+    "title": "ACM paper title",
+    "doi": "10.1145/3442188.3445922",
+    "filename": "acm-paper.pdf",
+    "expected_text": "distinctive title words"
   }
 ]
 ```
 
 `expected_text` should be a distinctive title fragment. It is normalized before comparison so ordinary differences in punctuation, case, and common PDF ligatures do not invalidate the file.
 
-## Run a batch
+## Run an automatic mixed batch
 
 Run the following from the repository root. The Chrome window remains visible so the user can perform institutional sign-in if requested.
 
 ```powershell
-python scripts/ieee_parallel_downloader.py `
+python scripts/publisher_pdf_downloader.py `
   --manifest papers.json `
-  --output-dir IEEE_Downloads\batch_1 `
-  --state IEEE_Downloads\batch_1\batch.state.json `
-  --chrome-profile .ieee_chrome_profile `
+  --output-dir Publisher_Downloads\batch_1 `
+  --state Publisher_Downloads\batch_1\batch.state.json `
+  --chrome-profile .publisher_chrome_profile `
   --parallelism 2 `
   --timeout 600 `
   --retries 1 `
@@ -83,18 +113,41 @@ Use `--parallelism` between 1 and 3. Keeping it at 2 is the tested default; do n
 
 This proxy option only supplies normal network routing to Chrome. It is not a mechanism for bypassing authorization or access restrictions.
 
+For IEEE-only production batches, `scripts/ieee_parallel_downloader.py` remains the preferred, extensively tested entry point and accepts the original IEEE manifest without a `publisher` field.
+
+## Browser-assisted Elsevier/ACM fallback
+
+Some publisher pages refuse scripted PDF transfer even though the visible browser is authorized. In Codex, use the Browser capability on the official article page:
+
+1. Verify the exact title, publisher domain, and visible access state.
+2. Reuse an existing authorized session. Ask for institutional login only when the page explicitly reports missing access.
+3. On ScienceDirect, use the official `View PDF`/`Download PDF` control. On ACM, open `PDF/eReader`, then use its `Download PDF` link.
+4. If a CAPTCHA appears, ask the user to complete it in the visible browser. Do not solve or bypass it automatically.
+5. Before downloading, record `$batchStarted = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()`. After the browser downloads finish, collect only new PDFs whose extracted title matches the manifest:
+
+```powershell
+python scripts/publisher_browser_finalize.py `
+  --manifest papers.json `
+  --downloads-dir "$env:USERPROFILE\Downloads" `
+  --output-dir Publisher_Downloads\batch_1 `
+  --since-epoch $batchStarted `
+  --result Publisher_Downloads\batch_1\batch.result.json
+```
+
+The finalizer copies matching files and preserves the browser's original Downloads-folder copy. It refuses unrelated PDFs and validates structure, page count, normalized title text, and SHA-256 after copying.
+
 ## What happens during download
 
 For each paper, the downloader:
 
-1. Opens the official IEEE Xplore document in the authenticated Chrome context.
-2. Retrieves the official PDF through Chrome's normal download flow.
+1. Opens the official publisher article in the authorized browser context.
+2. Resolves only an allowlisted official PDF control or route.
 3. Uses a separate staging directory for each paper and retry attempt.
 4. Waits for the download to finish and rejects partial (`.crdownload`, `.part`, and similar) files.
 5. Validates the PDF header, structure, page count, and expected title text.
 6. Atomically archives verified PDFs into the requested output directory.
 
-`batch.state.json` records only job metadata, progress, retries, validation results, and hashes. It contains no credentials or cookies.
+State/result files record only job metadata, progress, retries, validation results, and hashes. They contain no credentials or cookies.
 
 ## Resume and verify
 
@@ -103,11 +156,11 @@ Re-run the same command after an interruption. Verified output files are skipped
 The downloader validates files automatically. For an independent post-run check, use the same `expected_text` values with `validate_pdf`:
 
 ```powershell
-python -c "from scripts.ieee_download_finalize import validate_pdf; print(validate_pdf('IEEE_Downloads\\batch_1\\paper-title.pdf', 'distinctive words from paper title'))"
+python -c "from scripts.ieee_download_finalize import validate_pdf; print(validate_pdf('Publisher_Downloads\\batch_1\\paper-title.pdf', 'distinctive words from paper title'))"
 ```
 
 If a PDF's text extractor inserts spacing inside a word because of the document font, inspect the downloaded PDF before retrying. A confirmed correct PDF may use a shorter, still-distinctive `expected_text` fragment for validation.
 
 ## Responsible use
 
-Only download material that your institution and IEEE authorize you to access. This tool is intended to automate the normal browser download path after a user completes legitimate institutional authentication. It does not bypass authentication, paywalls, WAF, or publisher restrictions.
+Only download material that the publisher and your institution authorize you to access. This tool automates the normal official browser download path after legitimate authorization. It does not bypass authentication, paywalls, CAPTCHA, WAF, or publisher restrictions.
